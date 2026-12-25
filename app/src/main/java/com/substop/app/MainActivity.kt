@@ -21,7 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
@@ -78,6 +79,7 @@ fun SubStopApp() {
     val context = LocalContext.current
     var subscriptions by remember { mutableStateOf(loadSubscriptions(context)) }
     var showDialog by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -98,18 +100,12 @@ fun SubStopApp() {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("SubStop 0.2", fontWeight = FontWeight.Bold) },
+                title = { Text("SubStop — Анти-Подписка", fontWeight = FontWeight.Bold) },
                 actions = {
-                    IconButton(onClick = {
-                        sendNotification(
-                            context,
-                            "Тест напоминания SubStop",
-                            "Так приложение предупредит вас за 1 день до списания денег!"
-                        )
-                    }) {
+                    IconButton(onClick = { showInfo = true }) {
                         Icon(
-                            Icons.Default.NotificationsActive,
-                            contentDescription = "Тест уведомления",
+                            Icons.Default.Info,
+                            contentDescription = "О программе",
                             tint = Color.White
                         )
                     }
@@ -152,9 +148,9 @@ fun SubStopApp() {
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "Активных подписок: ${subscriptions.size} • Нажмите на колокольчик для теста пуша",
+                        "Активных подписок: ${subscriptions.size}",
                         color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 12.sp
+                        fontSize = 13.sp
                     )
                 }
             }
@@ -164,9 +160,10 @@ fun SubStopApp() {
             if (subscriptions.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        "Пока пусто.\nНажмите «+», чтобы добавить подписку\nили выбрать готовый сервис",
+                        "Пока нет активных подписок.\nНажмите «+», чтобы добавить сервис\nи не забыть вовремя его отключить",
                         color = Color.Gray,
-                        fontSize = 15.sp
+                        fontSize = 15.sp,
+                        textAlign = TextAlign.Center
                     )
                 }
             } else {
@@ -193,6 +190,19 @@ fun SubStopApp() {
                     subscriptions = subscriptions + newSub
                     saveSubscriptions(context, subscriptions)
                     showDialog = false
+                }
+            )
+        }
+
+        if (showInfo) {
+            AlertDialog(
+                onDismissRequest = { showInfo = false },
+                title = { Text("SubStop v1.0") },
+                text = {
+                    Text("Трекер подписок и пробных периодов.\n\nПриложение работает полностью локально на вашем устройстве, не запрашивает данные банковских карт и заранее предупреждает о предстоящих списаниях за 2 дня.")
+                },
+                confirmButton = {
+                    TextButton(onClick = { showInfo = false }) { Text("Понятно") }
                 }
             )
         }
