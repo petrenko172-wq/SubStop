@@ -267,3 +267,37 @@ fun AddSubscriptionDialog(onDismiss: () -> Unit, onAdd: (String, Double, Int, Bo
     )
 }
 
+fun saveSubscriptions(context: Context, list: List<Subscription>) {
+    val prefs = context.getSharedPreferences("substop_prefs", Context.MODE_PRIVATE)
+    val array = JSONArray()
+    list.forEach {
+        val obj = JSONObject()
+        obj.put("id", it.id)
+        obj.put("name", it.name)
+        obj.put("price", it.price)
+        obj.put("daysLeft", it.daysLeft)
+        obj.put("isTrial", it.isTrial)
+        array.put(obj)
+    }
+    prefs.edit().putString("subs_json", array.toString()).apply()
+}
+
+fun loadSubscriptions(context: Context): List<Subscription> {
+    val prefs = context.getSharedPreferences("substop_prefs", Context.MODE_PRIVATE)
+    val jsonStr = prefs.getString("subs_json", null) ?: return emptyList()
+    val array = JSONArray(jsonStr)
+    val list = mutableListOf<Subscription>()
+    for (i in 0 until array.length()) {
+        val obj = array.getJSONObject(i)
+        list.add(
+            Subscription(
+                id = obj.getLong("id"),
+                name = obj.getString("name"),
+                price = obj.getDouble("price"),
+                daysLeft = obj.getInt("daysLeft"),
+                isTrial = obj.getBoolean("isTrial")
+            )
+        )
+    }
+    return list
+}
