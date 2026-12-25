@@ -1,17 +1,27 @@
 package com.substop.app
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,20 +32,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.work.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 data class Subscription(
     val id: Long,
     val name: String,
     val price: Double,
-    val daysLeft: Int,
+    val dueTimestamp: Long,
     val isTrial: Boolean
-)
+) {
+    fun getDaysLeft(): Int {
+        val diff = dueTimestamp - System.currentTimeMillis()
+        val days = (diff / (1000L * 60 * 60 * 24)).toInt()
+        return if (diff > 0 && days == 0) 1 else days.coerceAtLeast(0)
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        createNotificationChannel(this)
+        scheduleDailyCheck(this)
         setContent {
             MaterialTheme(
                 colorScheme = lightColorScheme(
@@ -57,12 +79,41 @@ fun SubStopApp() {
     var subscriptions by remember { mutableStateOf(loadSubscriptions(context)) }
     var showDialog by remember { mutableStateOf(false) }
 
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     val totalMonthly = subscriptions.sumOf { it.price }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("SubStop — Анти-Подписка", fontWeight = FontWeight.Bold) },
+                title = { Text("SubStop 0.2", fontWeight = FontWeight.Bold) },
+                actions = {
+                    IconButton(onClick = {
+                        sendNotification(
+                            context,
+                            "Тест напоминания SubStop",
+                            "Так приложение предупредит вас за 1 день до списания денег!"
+                        )
+                    }) {
+                        Icon(
+                            Icons.Default.NotificationsActive,
+                            contentDescription = "Тест уведомления",
+                            tint = Color.White
+                        )
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     titleContentColor = Color.White
@@ -101,9 +152,9 @@ fun SubStopApp() {
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "Активных подписок: ${subscriptions.size}",
+                        "Активных подписок: ${subscriptions.size} • Нажмите на колокольчик для теста пуша",
                         color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 13.sp
+                        fontSize = 12.sp
                     )
                 }
             }
@@ -113,14 +164,14 @@ fun SubStopApp() {
             if (subscriptions.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        "Пока пусто.\nНажмите «+», чтобы добавить подписку",
+                        "Пока пусто.\nНажмите «+», чтобы добавить подписку\nили выбрать готовый сервис",
                         color = Color.Gray,
-                        fontSize = 16.sp
+                        fontSize = 15.sp
                     )
                 }
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(subscriptions.sortedBy { it.daysLeft }, key = { it.id }) { sub ->
+                    items(subscriptions.sortedBy { it.dueTimestamp }, key = { it.id }) { sub ->
                         SubscriptionCard(
                             sub = sub,
                             onDelete = {
@@ -137,7 +188,8 @@ fun SubStopApp() {
             AddSubscriptionDialog(
                 onDismiss = { showDialog = false },
                 onAdd = { name, price, days, isTrial ->
-                    val newSub = Subscription(System.currentTimeMillis(), name, price, days, isTrial)
+                    val due = System.currentTimeMillis() + days * 24L * 60 * 60 * 1000
+                    val newSub = Subscription(System.currentTimeMillis(), name, price, due, isTrial)
                     subscriptions = subscriptions + newSub
                     saveSubscriptions(context, subscriptions)
                     showDialog = false
@@ -146,13 +198,18 @@ fun SubStopApp() {
         }
     }
 }
-
 @Composable
 fun SubscriptionCard(sub: Subscription, onDelete: () -> Unit) {
+    val daysLeft = sub.getDaysLeft()
     val badgeColor = when {
-        sub.daysLeft <= 2 -> Color(0xFFD32F2F)
-        sub.daysLeft <= 5 -> Color(0xFFF57C00)
+        daysLeft <= 2 -> Color(0xFFD32F2F)
+        daysLeft <= 5 -> Color(0xFFF57C00)
         else -> Color(0xFF388E3C)
+    }
+    val statusText = when (daysLeft) {
+        0 -> "Списание СЕГОДНЯ!"
+        1 -> "Списание ЗАВТРА!"
+        else -> "Списание через: $daysLeft дн."
     }
 
     Card(
@@ -189,7 +246,7 @@ fun SubscriptionCard(sub: Subscription, onDelete: () -> Unit) {
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Списание через: ${sub.daysLeft} дн.",
+                    statusText,
                     color = badgeColor,
                     fontWeight = FontWeight.Medium,
                     fontSize = 14.sp
@@ -217,15 +274,40 @@ fun AddSubscriptionDialog(onDismiss: () -> Unit, onAdd: (String, Double, Int, Bo
     var days by remember { mutableStateOf("") }
     var isTrial by remember { mutableStateOf(true) }
 
+    val presets = listOf(
+        Triple("Яндекс Плюс", "399", "30"),
+        Triple("Кинопоиск", "299", "30"),
+        Triple("Ozon Premium", "199", "30"),
+        Triple("Telegram Premium", "299", "30"),
+        Triple("VK Музыка", "199", "30"),
+        Triple("Связь / Интернет", "600", "30")
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Новая подписка") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Быстрый выбор:", fontSize = 12.sp, color = Color.Gray)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    presets.forEach { preset ->
+                        AssistChip(
+                            onClick = {
+                                name = preset.first
+                                price = preset.second
+                                days = preset.third
+                            },
+                            label = { Text(preset.first, fontSize = 12.sp) }
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Название (напр. Яндекс Плюс)") },
+                    label = { Text("Название сервиса") },
                     singleLine = true
                 )
                 OutlinedTextField(
@@ -244,7 +326,7 @@ fun AddSubscriptionDialog(onDismiss: () -> Unit, onAdd: (String, Double, Int, Bo
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = isTrial, onCheckedChange = { isTrial = it })
-                    Text("Это бесплатный пробный период")
+                    Text("Это пробный период")
                 }
             }
         },
@@ -267,6 +349,64 @@ fun AddSubscriptionDialog(onDismiss: () -> Unit, onAdd: (String, Double, Int, Bo
     )
 }
 
+class CheckSubscriptionsWorker(appContext: Context, workerParams: WorkerParameters) :
+    Worker(appContext, workerParams) {
+    override fun doWork(): Result {
+        val list = loadSubscriptions(applicationContext)
+        list.forEach { sub ->
+            val left = sub.getDaysLeft()
+            if (left <= 2) {
+                val whenText = if (left == 0) "сегодня" else "через $left дн."
+                sendNotification(
+                    applicationContext,
+                    "Скоро списание: ${sub.name}",
+                    "Спишут ${String.format("%.0f", sub.price)} ₽ ($whenText). Успейте отменить!"
+                )
+            }
+        }
+        return Result.success()
+    }
+}
+
+fun scheduleDailyCheck(context: Context) {
+    val request = PeriodicWorkRequestBuilder<CheckSubscriptionsWorker>(12, TimeUnit.HOURS).build()
+    WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+        "substop_daily_check",
+        ExistingPeriodicWorkPolicy.KEEP,
+        request
+    )
+}
+
+fun createNotificationChannel(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val channel = NotificationChannel(
+            "substop_alerts",
+            "Напоминания о подписках",
+            NotificationManager.IMPORTANCE_HIGH
+        )
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(channel)
+    }
+}
+
+fun sendNotification(context: Context, title: String, text: String) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+        != PackageManager.PERMISSION_GRANTED
+    ) return
+
+    val notification = NotificationCompat.Builder(context, "substop_alerts")
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setAutoCancel(true)
+        .build()
+
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    manager.notify(System.currentTimeMillis().toInt(), notification)
+}
+
 fun saveSubscriptions(context: Context, list: List<Subscription>) {
     val prefs = context.getSharedPreferences("substop_prefs", Context.MODE_PRIVATE)
     val array = JSONArray()
@@ -275,7 +415,7 @@ fun saveSubscriptions(context: Context, list: List<Subscription>) {
         obj.put("id", it.id)
         obj.put("name", it.name)
         obj.put("price", it.price)
-        obj.put("daysLeft", it.daysLeft)
+        obj.put("dueTimestamp", it.dueTimestamp)
         obj.put("isTrial", it.isTrial)
         array.put(obj)
     }
@@ -294,7 +434,7 @@ fun loadSubscriptions(context: Context): List<Subscription> {
                 id = obj.getLong("id"),
                 name = obj.getString("name"),
                 price = obj.getDouble("price"),
-                daysLeft = obj.getInt("daysLeft"),
+                dueTimestamp = obj.optLong("dueTimestamp", System.currentTimeMillis() + 86400000L),
                 isTrial = obj.getBoolean("isTrial")
             )
         )
